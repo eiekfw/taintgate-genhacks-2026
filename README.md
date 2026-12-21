@@ -1,6 +1,10 @@
 # TaintGate — Information-Flow Security & Live Red-Team Sandbox for AI Agents
 
 > Built for **GenHacks 2026** — Track: **AI, Agentic Systems, Cybersecurity, and Dev Tools**
+>
+> - **Live Demo (Vercel)**: https://taintgate-genhacks-2026.vercel.app
+> - **Demo Video (YouTube)**: https://youtu.be/krqEPWfFksA
+> - **Repository**: https://github.com/eiekfw/taintgate-genhacks-2026
 
 **TaintGate** is an interactive information-flow security workbench and live red-team sandbox for autonomous AI agents. Instead of relying on opaque, single-prompt classifiers, TaintGate enforces deterministic provenance tracking, multi-layer Unicode/encoding de-obfuscation, least-privilege tool capability bounds, egress allowlists, Canary/DLP secret scanning, and Human-in-the-Loop (HITL) escalation—then compiles your active policy directly into production **TypeScript (MCP / Vercel AI SDK)** and **Python (LangGraph)** guardrails.
 

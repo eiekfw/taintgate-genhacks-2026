@@ -133,7 +133,7 @@ export async function POST(request: Request): Promise<Response> {
             temperature: 0.1,
             maxOutputTokens: 1024,
             thinkingConfig: {
-              thinkingBudget: 0,
+              thinkingLevel: 'MINIMAL',
             },
           },
         }),

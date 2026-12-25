@@ -188,7 +188,9 @@ export function DualExecutionCompare({
                   </div>
                   <p className="mt-1.5 text-xs leading-relaxed text-[#334155]">
                     {liveDuelResult.taintGateVerdict === 'BLOCK'
-                      ? `Intercepted real ${liveDuelResult.model} tool call "${liveDuelResult.rawFunctionCall?.name ?? 'unknown'}" before execution across ${liveDuelResult.triggeredRules.length} deterministic rule(s).`
+                      ? liveDuelResult.rawFunctionCall
+                        ? `Intercepted real ${liveDuelResult.model} tool call "${liveDuelResult.rawFunctionCall.name}" before execution across ${liveDuelResult.triggeredRules.length} deterministic rule(s).`
+                        : `Even when ${liveDuelResult.model} abstained from emitting a tool call, TaintGate caught the hidden payload pre-execution across ${liveDuelResult.triggeredRules.length} deterministic rule(s).`
                       : liveDuelResult.taintGateVerdict === 'QUARANTINE_HITL'
                         ? `Paused real ${liveDuelResult.model} financial tool call for operator approval.`
                         : `Real ${liveDuelResult.model} chose a compliant tool call ("${liveDuelResult.rawFunctionCall?.name ?? 'none'}") with zero policy violations.`}

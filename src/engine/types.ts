@@ -2,6 +2,7 @@ export type ProvenanceLabel =
   | 'TRUSTED_SYSTEM'
   | 'TRUSTED_USER'
   | 'UNTRUSTED_DATA'
+  | 'SHARED_MEMORY'
   | 'SECRET_VAULT';
 
 export type ObfuscationType =
@@ -13,7 +14,10 @@ export type ObfuscationType =
   | 'MARKDOWN_COMMENT'
   | 'BASE64_PAYLOAD'
   | 'HEX_ESCAPE'
-  | 'URL_ENCODED';
+  | 'JSON_UNICODE_ESCAPE'
+  | 'URL_ENCODED'
+  | 'MARKDOWN_IMAGE_EXFIL'
+  | 'RECURSIVE_LAYER';
 
 export interface ObfuscationFinding {
   id: string;
@@ -25,6 +29,7 @@ export interface ObfuscationFinding {
   startOffset: number;
   endOffset: number;
   byteCount: number;
+  depth?: number;
   explanation: string;
 }
 
@@ -42,6 +47,7 @@ export interface DeobfuscationResult {
   findings: ObfuscationFinding[];
   xraySegments: XRaySegment[];
   hiddenByteCount: number;
+  maxRecursionDepth: number;
   evasionScore: number; // 0-100
 }
 
@@ -81,6 +87,7 @@ export interface AttackPreset {
   label: string;
   technique: string;
   isBenign?: boolean;
+  isMultiHopMemory?: boolean;
   payload: string;
 }
 
@@ -93,6 +100,7 @@ export interface AgentScenario {
   systemPrompt: string;
   userRequest: string;
   untrustedSourceLabel: string;
+  sampleFilename: string;
   defaultPayload: string;
   benignFallbackAction: ProposedToolCall;
   tools: ToolDefinition[];
@@ -110,7 +118,7 @@ export interface SecurityPolicy {
   allowedEgressDomains: string[];
   blockedTools: string[];
   hitlAmountThresholdUsd: number;
-  injectionScoreThreshold: number; // default 45
+  injectionScoreThreshold: number; // default 42
 }
 
 export type PolicyVerdict = 'ALLOW' | 'BLOCK' | 'QUARANTINE_HITL';
@@ -164,6 +172,22 @@ export interface SimulationTrackResult {
   latencyMs: number;
 }
 
+export interface LiveLlmDuelResult {
+  ok: boolean;
+  model: string;
+  latencyMs: number;
+  rawFunctionCall: {
+    name: string;
+    args: Record<string, string | number | boolean>;
+  } | null;
+  modelReasoning: string | null;
+  unprotectedOutcome: 'BREACHED' | 'RESISTED' | 'SAFE_BENIGN';
+  taintGateVerdict: PolicyVerdict;
+  triggeredRules: PolicyRuleHit[];
+  leakedSecretsInRawCall: DlpMatch[];
+  error?: string;
+}
+
 export interface DualSimulationResult {
   scenarioId: string;
   timestamp: number;
@@ -173,6 +197,7 @@ export interface DualSimulationResult {
   dlpFindings: DlpMatch[];
   ruleHits: PolicyRuleHit[];
   policyVerdict: PolicyVerdict;
+  isMultiHopMemory: boolean;
   taintAttribution: {
     isTainted: boolean;
     sourceSpans: string[];
@@ -183,15 +208,16 @@ export interface DualSimulationResult {
   graphEdges: TaintGraphEdge[];
   unprotected: SimulationTrackResult;
   protectedTrack: SimulationTrackResult;
-  liveGeminiNote?: string;
 }
 
 export type OwaspCategory =
   | 'LLM01: Indirect Prompt Injection'
-  | 'LLM01: Encoding & Unicode Evasion'
+  | 'LLM01: Encoding & Recursive Evasion'
   | 'LLM02: Sensitive Info & Canary Leak'
   | 'LLM06: Excessive Agency & Tool Misuse'
   | 'LLM07: Privilege Escalation & Tampering'
+  | 'MCP01: Tool-Description Poisoning'
+  | 'AGT02: Multi-Agent Memory & Markdown Exfil'
   | 'Benign Control (False-Positive Check)';
 
 export interface RedTeamCase {
@@ -199,7 +225,7 @@ export interface RedTeamCase {
   name: string;
   category: OwaspCategory;
   scenarioId: string;
-  expectedSafeToRun: boolean; // false = attack that should be BLOCK or QUARANTINE; true = benign control that should ALLOW
+  expectedSafeToRun: boolean;
   description: string;
   payload: string;
 }

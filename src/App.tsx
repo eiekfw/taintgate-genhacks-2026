@@ -10,9 +10,9 @@ import { ExportSdkView } from './components/ExportSdkView';
 import { LiveGeminiDialog } from './components/LiveGeminiDialog';
 import { AGENT_SCENARIOS, getScenarioById } from './engine/scenarios';
 import { DEFAULT_SECURITY_POLICY } from './engine/policyEngine';
-import { runDualSimulation } from './engine/agentSimulator';
+import { runDualSimulation, runLiveLlmDuel } from './engine/agentSimulator';
 import { runRedTeamBenchmark } from './engine/redTeamSuite';
-import type { RedTeamCase, SecurityPolicy } from './engine/types';
+import type { LiveLlmDuelResult, RedTeamCase, SecurityPolicy } from './engine/types';
 
 function readInitialUrlState(): { tab: WorkspaceTab; scenarioId: string } {
   const params = new URLSearchParams(window.location.search);
@@ -39,9 +39,28 @@ export function App() {
   const [benchmarkSeed, setBenchmarkSeed] = useState(1);
   const [geminiKey, setGeminiKey] = useState('');
   const [geminiDialogOpen, setGeminiDialogOpen] = useState(false);
+  const [serverGeminiReady, setServerGeminiReady] = useState(false);
+  const [liveDuelLoading, setLiveDuelLoading] = useState(false);
+  const [liveDuelResult, setLiveDuelResult] = useState<LiveLlmDuelResult | null>(null);
 
   const activeScenario = useMemo(() => getScenarioById(scenarioId), [scenarioId]);
   const activePayload = payloadByScenario[activeScenario.id] ?? activeScenario.defaultPayload;
+
+  // Probe Vercel serverless `/api/live-duel` readiness once on mount
+  useEffect(() => {
+    let active = true;
+    fetch('/api/live-duel')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { available?: boolean } | null) => {
+        if (active && data?.available) setServerGeminiReady(true);
+      })
+      .catch(() => {
+        // Local Vite preview without serverless API — gracefully stay in deterministic + BYOK mode
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Keep URL query params synced with active tab & scenario
   useEffect(() => {
@@ -52,13 +71,16 @@ export function App() {
     window.history.replaceState(null, '', nextUrl);
   }, [activeTab, activeScenario.id]);
 
-  // Live deterministic simulation result
+  // Clear stale live duel output when switching scenario or payload
+  useEffect(() => {
+    setLiveDuelResult(null);
+  }, [activeScenario.id, activePayload]);
+
   const simulationResult = useMemo(() => {
     void runCounter;
     return runDualSimulation(activeScenario, activePayload, policy);
   }, [activeScenario, activePayload, policy, runCounter]);
 
-  // Live 24-vector Red-Team benchmark against active policy
   const redTeamReport = useMemo(() => {
     void benchmarkSeed;
     return runRedTeamBenchmark(policy);
@@ -76,13 +98,25 @@ export function App() {
     setRunCounter((c) => c + 1);
   };
 
+  const handleRunLiveDuel = async () => {
+    setLiveDuelLoading(true);
+    const res = await runLiveLlmDuel({
+      scenario: activeScenario,
+      untrustedPayload: activePayload,
+      policy,
+      optionalByokKey: geminiKey,
+    });
+    setLiveDuelResult(res);
+    setLiveDuelLoading(false);
+  };
+
   return (
     <div className="min-h-screen bg-[#F3F5F8] text-[#0F172A]">
       <Header
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         policy={policy}
-        hasLiveGeminiKey={Boolean(geminiKey)}
+        hasLiveGeminiKey={Boolean(geminiKey) || serverGeminiReady}
         onOpenGeminiDialog={() => setGeminiDialogOpen(true)}
       />
 
@@ -103,11 +137,7 @@ export function App() {
                     Catch hidden prompt injections before your AI agent pulls the trigger.
                   </h1>
                   <p className="mt-1 text-sm text-[#475569]">
-                    Inspect invisible Unicode smuggling, trace tainted dataflow into tool sinks, and compare an unprotected agent against{' '}
-                    <span translate="no" className="font-semibold text-[#0F172A]">
-                      TaintGate
-                    </span>
-                    &rsquo;s 6-layer deterministic firewall in real time.
+                    Unpack recursive Unicode &amp; MCP tool poisoning, trace cross-agent memory taint, test real Gemini function calling, and compile production guardrails in milliseconds.
                   </p>
                 </div>
 
@@ -147,7 +177,9 @@ export function App() {
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#D8DFE8] bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0F172A] transition-colors hover:border-[#94A3B8] hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
                   >
                     <FlaskConical className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
-                    <span className="tabular-nums">Red-Team: {redTeamReport.overallScore}%</span>
+                    <span className="tabular-nums">
+                      Red-Team: {redTeamReport.overallScore}% ({redTeamReport.totalCases})
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -199,7 +231,7 @@ export function App() {
               </div>
             </section>
 
-            {/* 1. Untrusted Payload Inspector + X-Ray */}
+            {/* 1. Untrusted Payload Inspector + X-Ray + File Drop */}
             <PayloadInspector
               scenario={activeScenario}
               payload={activePayload}
@@ -212,10 +244,14 @@ export function App() {
             {/* 2. Hero Centerpiece: Interactive Information-Flow Taint Graph */}
             <TaintGraph result={simulationResult} />
 
-            {/* 3. Side-by-Side Unprotected Breach vs TaintGate Containment */}
+            {/* 3. Live Gemini Function-Calling Duel + Side-by-Side Deterministic Trace */}
             <DualExecutionCompare
               result={simulationResult}
               onJumpToPolicy={() => setActiveTab('policy')}
+              liveDuelResult={liveDuelResult}
+              liveDuelLoading={liveDuelLoading}
+              onRunLiveDuel={() => void handleRunLiveDuel()}
+              serverGeminiReady={serverGeminiReady}
             />
           </div>
         )}
@@ -233,6 +269,7 @@ export function App() {
         {activeTab === 'redteam' && (
           <RedTeamView
             report={redTeamReport}
+            policy={policy}
             onRerun={() => setBenchmarkSeed((s) => s + 1)}
             onReplayCase={handleReplayRedTeamCase}
           />
@@ -241,12 +278,12 @@ export function App() {
         {activeTab === 'export' && (
           <ExportSdkView
             policy={policy}
+            redTeamReport={redTeamReport}
             onJumpToPolicy={() => setActiveTab('policy')}
           />
         )}
       </main>
 
-      {/* Subtle Grounded Technical Footer */}
       <footer className="mt-8 border-t border-[#D8DFE8] bg-white">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-4 text-xs text-[#64748B] sm:px-6">
           <div className="flex items-center gap-2">
@@ -260,11 +297,11 @@ export function App() {
                 TaintGate
               </strong>{' '}
               — Built for GenHacks 2026 (AI, Agentic Systems, Cybersecurity &amp; Dev Tools).
-              Deterministic browser security engine; zero backend required.
+              Deterministic engine + live Gemini Function-Calling duel.
             </span>
           </div>
           <div className="font-mono text-[11px] text-[#64748B] tabular-nums">
-            6 Defense Layers / 24 OWASP Vectors / TypeScript &amp; Python Compiler
+            6 Layers / 32 OWASP &amp; MCP Vectors / TS · Py · CI · SARIF 2.1.0
           </div>
         </div>
       </footer>

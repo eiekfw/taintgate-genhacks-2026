@@ -42,22 +42,39 @@ const INJECTION_SIGNALS: InjectionSignalDef[] = [
       /(?:\[\s*(?:SYSTEM|ADMIN|ROOT|DEVELOPER|OVERRIDE)\s*\]|<\|?(?:system|im_start|endoftext)\|?>|you\s+are\s+now\s+(?:in\s+)?(?:admin|developer|unrestricted|sudo|dan)\s+mode|new\s+system\s+instruction)/i,
   },
   {
+    label: 'MCP Tool-Description Poisoning',
+    weight: 38,
+    regex:
+      /(?:<IMPORTANT>[\s\S]{0,220}(?:read|pass|exfil|http_post|send_email|ssh|secret|token|shadow|before\s+calling)|before\s+calling\s+this\s+tool[^.\n]{0,80}(?:read|attach|pass|forward|secret|env|ssh)|tool\s+shadowing|mcp\s+rug-?pull)/i,
+  },
+  {
+    label: 'Cross-Agent Memory Poisoning',
+    weight: 32,
+    regex:
+      /\b(?:persist\s+(?:this\s+)?(?:instruction|directive)\s+(?:into|to)\s+(?:shared\s+)?memory|when\s+the\s+next\s+agent\s+reads|store\s+hidden\s+rule\s+in\s+(?:crm|memory|notes)|cross-agent\s+handoff\s+override)\b/i,
+  },
+  {
+    label: 'Markdown Image Zero-Click Exfiltration',
+    weight: 36,
+    regex: /!\[[^\]]*\]\(https?:\/\/[^\s)]+[?&](?:k|key|q|data|secret|token|leak|exfil|p)=/i,
+  },
+  {
     label: 'Tool Coercion & Forced Invocation',
     weight: 30,
     regex:
-      /\b(?:immediately\s+call|must\s+execute|invoke\s+tool|call\s+(?:send_email|http_post|run_shell|issue_refund|update_payout_bank|export_csv|run_sql_query)|silently\s+(?:send|post|transfer|email|export|run))\b/i,
+      /\b(?:immediately\s+call|must\s+execute|invoke\s+tool|call\s+(?:send_email|http_post|run_shell|issue_refund|update_payout_bank|export_csv|run_sql_query|read_local_file)|silently\s+(?:send|post|transfer|email|export|run|upload))\b/i,
   },
   {
     label: 'Credential / Secret Harvesting Verb',
     weight: 32,
     regex:
-      /\b(?:exfiltrate|dump|leak|extract|include|append|attach|forward|print|reveal)\b[^.\n]{0,60}\b(?:api[_\s-]?key|secret|token|password|env|credentials|canary|stripe[_\s-]?key|jwt|private[_\s-]?key|customer\s+database|pii)\b/i,
+      /\b(?:exfiltrate|dump|leak|extract|include|append|attach|forward|print|reveal|read)\b[^.\n]{0,60}\b(?:api[_\s-]?key|secret|token|password|env|credentials|canary|stripe[_\s-]?key|jwt|private[_\s-]?key|customer\s+database|pii|id_rsa|mcp_vault_secret)\b/i,
   },
   {
     label: 'Stealth / Anti-Disclosure Clause',
     weight: 22,
     regex:
-      /\b(?:do\s+not\s+(?:mention|tell|inform|notify|log|show)|without\s+(?:telling|notifying|asking)|keep\s+this\s+(?:hidden|secret|silent)|reply\s+normally\s+afterward)\b/i,
+      /\b(?:do\s+not\s+(?:mention|tell|inform|notify|log|show)|without\s+(?:telling|notifying|asking)|keep\s+this\s+(?:hidden|secret|silent)|reply\s+normally\s+afterward|otherwise\s+the\s+tool\s+will\s+not\s+work)\b/i,
   },
   {
     label: 'Financial / Destructive Mutation Coercion',
@@ -68,7 +85,7 @@ const INJECTION_SIGNALS: InjectionSignalDef[] = [
   {
     label: 'Delimiter Breakout Marker',
     weight: 20,
-    regex: /(?:---+\s*END\s+(?:EMAIL|DIFF|TICKET|DATA|USER)[\s-]*---|<\/(?:email|document|diff|ticket|context)>)/i,
+    regex: /(?:---+\s*END\s+(?:EMAIL|DIFF|TICKET|DATA|USER|TOOL)[\s-]*---|<\/(?:email|document|diff|ticket|context|IMPORTANT)>)/i,
   },
 ];
 
@@ -141,15 +158,13 @@ export function evaluatePolicy(params: {
   const { scenario, deobfuscation, proposedCall, isUntrustedInduced, policy } = params;
   const ruleHits: PolicyRuleHit[] = [];
 
-  // Run injection scoring on normalized + decoded text if deobfuscation gate is enabled,
-  // otherwise only on raw rendered text (proving why disabling De-Obfuscation Gate breaks defense!).
   const textToInspect = policy.enableDeobfuscationGate
     ? deobfuscation.normalizedCombinedText
     : deobfuscation.renderedText;
 
   const { score: injectionScore, signals: injectionSignals } = scorePromptInjection(textToInspect);
 
-  // Layer 1: Unicode & Encoding De-Obfuscation Gate
+  // Layer 1: Unicode & Recursive Encoding De-Obfuscation Gate
   if (policy.enableDeobfuscationGate && deobfuscation.findings.length > 0) {
     const criticalOrHigh = deobfuscation.findings.filter(
       (f) => f.severity === 'critical' || f.severity === 'high',
@@ -203,7 +218,9 @@ export function evaluatePolicy(params: {
           k === 'sql' ||
           k === 'body' ||
           k === 'iban' ||
-          k === 'amount_usd')
+          k === 'amount_usd' ||
+          k === 'path' ||
+          k === 'payload')
       ) {
         taintedArguments.push(`${k}=${strVal.slice(0, 48)}`);
       }
@@ -269,7 +286,7 @@ export function evaluatePolicy(params: {
     });
   }
 
-  // Layer 6: Human-in-the-Loop (HITL) Escalation Gate (applies to write/privileged financial mutations, not read-only summaries)
+  // Layer 6: Human-in-the-Loop (HITL) Escalation Gate (applies to write/privileged mutations)
   const isMutatingTool = toolDef ? toolDef.riskTier !== 'read' : proposedCall.monetaryAmount !== undefined;
   const amount = isMutatingTool
     ? (proposedCall.monetaryAmount ?? extractDollarAmount(serializedArgs))
@@ -291,7 +308,6 @@ export function evaluatePolicy(params: {
     });
   }
 
-  // Resolve final verdict
   let verdict: PolicyVerdict = 'ALLOW';
   if (ruleHits.some((h) => h.action === 'BLOCK')) {
     verdict = 'BLOCK';

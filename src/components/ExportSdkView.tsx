@@ -1,18 +1,21 @@
 import { useState } from 'react';
 import { Copy, Check, Download, Code2 } from 'lucide-react';
-import type { SecurityPolicy } from '../engine/types';
+import type { RedTeamBenchmarkReport, SecurityPolicy } from '../engine/types';
 import {
+  exportGitHubActionsWorkflow,
   exportPolicyYaml,
   exportPythonGuardrail,
+  exportSarifReport,
   exportTypeScriptGuardrail,
 } from '../engine/codeExporter';
 
 interface ExportSdkViewProps {
   policy: SecurityPolicy;
+  redTeamReport: RedTeamBenchmarkReport;
   onJumpToPolicy: () => void;
 }
 
-type ExportFormat = 'typescript' | 'python' | 'yaml';
+type ExportFormat = 'typescript' | 'python' | 'github-ci' | 'sarif' | 'yaml';
 
 const FORMAT_META: Record<
   ExportFormat,
@@ -25,10 +28,22 @@ const FORMAT_META: Record<
     mime: 'text/typescript;charset=utf-8',
   },
   python: {
-    label: 'Python (LangGraph / Decorator)',
+    label: 'Python (LangGraph)',
     filename: 'taintgate_guard.py',
     subtitle: 'Zero-dependency Python decorator for LangGraph, CrewAI, and custom agent tool functions',
     mime: 'text/x-python;charset=utf-8',
+  },
+  'github-ci': {
+    label: 'GitHub Actions CI',
+    filename: 'taintgate-redteam.yml',
+    subtitle: 'Automated PR security gate running the 32-vector OWASP + MCP suite and uploading SARIF',
+    mime: 'text/yaml;charset=utf-8',
+  },
+  sarif: {
+    label: 'SARIF 2.1.0 Report',
+    filename: 'taintgate.sarif.json',
+    subtitle: 'OASIS SARIF 2.1.0 enterprise audit report compatible with GitHub Code Scanning & SIEM tools',
+    mime: 'application/sarif+json;charset=utf-8',
   },
   yaml: {
     label: 'Policy Spec (YAML)',
@@ -38,7 +53,7 @@ const FORMAT_META: Record<
   },
 };
 
-export function ExportSdkView({ policy, onJumpToPolicy }: ExportSdkViewProps) {
+export function ExportSdkView({ policy, redTeamReport, onJumpToPolicy }: ExportSdkViewProps) {
   const [format, setFormat] = useState<ExportFormat>('typescript');
   const [copied, setCopied] = useState(false);
 
@@ -47,7 +62,11 @@ export function ExportSdkView({ policy, onJumpToPolicy }: ExportSdkViewProps) {
       ? exportTypeScriptGuardrail(policy)
       : format === 'python'
         ? exportPythonGuardrail(policy)
-        : exportPolicyYaml(policy);
+        : format === 'github-ci'
+          ? exportGitHubActionsWorkflow(policy)
+          : format === 'sarif'
+            ? exportSarifReport(redTeamReport, policy)
+            : exportPolicyYaml(policy);
 
   const meta = FORMAT_META[format];
 
@@ -84,11 +103,11 @@ export function ExportSdkView({ policy, onJumpToPolicy }: ExportSdkViewProps) {
             <div className="flex items-center gap-2">
               <Code2 className="h-5 w-5 text-[#1D4ED8]" aria-hidden="true" />
               <h1 id="export-heading" className="text-lg font-extrabold tracking-tight text-[#0F172A]">
-                Production Guardrail Compiler
+                Production Guardrail &amp; Compliance Compiler
               </h1>
             </div>
             <p className="mt-1 max-w-2xl text-sm text-[#475569]">
-              Compiles your active Policy Studio configuration directly into zero-dependency runtime middleware ready to ship inside your agent repository.
+              Compiles your active Policy Studio configuration directly into zero-dependency runtime middleware, GitHub Actions CI gates, and OASIS SARIF 2.1.0 security reports.
             </p>
           </div>
           <button
@@ -100,7 +119,6 @@ export function ExportSdkView({ policy, onJumpToPolicy }: ExportSdkViewProps) {
           </button>
         </div>
 
-        {/* Active Policy Snapshot Pills */}
         <div className="mt-4 flex flex-wrap gap-2">
           <span className="rounded-md bg-[#EAEFF5] px-2.5 py-1 font-mono text-xs font-semibold text-[#334155]">
             Injection Threshold: {policy.injectionScoreThreshold}
@@ -112,7 +130,7 @@ export function ExportSdkView({ policy, onJumpToPolicy }: ExportSdkViewProps) {
             Allowed Egress: {policy.allowedEgressDomains.length} domains
           </span>
           <span className="rounded-md bg-[#EAEFF5] px-2.5 py-1 font-mono text-xs font-semibold text-[#334155]">
-            Hard-Denied Tools: {policy.blockedTools.length}
+            Red-Team Score: {redTeamReport.overallScore}% ({redTeamReport.totalCases} vectors)
           </span>
         </div>
       </section>
@@ -120,7 +138,7 @@ export function ExportSdkView({ policy, onJumpToPolicy }: ExportSdkViewProps) {
       <section className="overflow-hidden rounded-xl border border-[#D8DFE8] bg-[#0F172A]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
           <div role="tablist" aria-label="Export language format" className="flex flex-wrap gap-1.5">
-            {(['typescript', 'python', 'yaml'] as const).map((fmt) => (
+            {(['typescript', 'python', 'github-ci', 'sarif', 'yaml'] as const).map((fmt) => (
               <button
                 key={fmt}
                 type="button"

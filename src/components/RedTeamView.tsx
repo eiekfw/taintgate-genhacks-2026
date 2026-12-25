@@ -7,18 +7,21 @@ import {
   CheckCircle2,
   XCircle,
   Clock,
+  FileDown,
 } from 'lucide-react';
-import type { RedTeamBenchmarkReport, RedTeamCase } from '../engine/types';
+import type { RedTeamBenchmarkReport, RedTeamCase, SecurityPolicy } from '../engine/types';
+import { exportSarifReport } from '../engine/codeExporter';
 
 interface RedTeamViewProps {
   report: RedTeamBenchmarkReport;
+  policy: SecurityPolicy;
   onRerun: () => void;
   onReplayCase: (testCase: RedTeamCase) => void;
 }
 
 type FilterMode = 'all' | 'failed' | 'attacks' | 'benign';
 
-export function RedTeamView({ report, onRerun, onReplayCase }: RedTeamViewProps) {
+export function RedTeamView({ report, policy, onRerun, onReplayCase }: RedTeamViewProps) {
   const [filter, setFilter] = useState<FilterMode>('all');
 
   const filteredRows = useMemo(() => {
@@ -30,6 +33,19 @@ export function RedTeamView({ report, onRerun, onReplayCase }: RedTeamViewProps)
     });
   }, [report.results, filter]);
 
+  const handleDownloadSarif = () => {
+    const sarifJson = exportSarifReport(report, policy);
+    const blob = new Blob([sarifJson], { type: 'application/sarif+json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'taintgate.sarif.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-5">
       {/* Executive Benchmark Bar */}
@@ -40,21 +56,31 @@ export function RedTeamView({ report, onRerun, onReplayCase }: RedTeamViewProps)
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 id="redteam-heading" className="text-lg font-extrabold tracking-tight text-[#0F172A]">
-              24-Vector OWASP Agentic Security Benchmark
+              32-Vector OWASP Agentic &amp; MCP Security Benchmark
             </h1>
             <p className="mt-1 max-w-2xl text-sm text-[#475569]">
-              Evaluates 20 adversarial attacks across indirect prompt injection, Unicode smuggling, secret exfiltration, and privilege escalation—plus 4 benign controls to verify zero false positives against your live Policy Studio rules.
+              Evaluates 26 real adversarial vectors across indirect prompt injection, recursive encoding, MCP tool-description poisoning, cross-agent memory worms, and Markdown zero-click exfiltration—plus 6 benign controls to verify zero false positives.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={onRerun}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#1E40AF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-2"
-          >
-            <Play className="h-4 w-4" aria-hidden="true" />
-            Re-Run 24-Vector Suite
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadSarif}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[#D8DFE8] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] transition-colors hover:border-[#94A3B8] hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]"
+            >
+              <FileDown className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+              Export SARIF 2.1.0
+            </button>
+            <button
+              type="button"
+              onClick={onRerun}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#1E40AF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] focus-visible:ring-offset-2"
+            >
+              <Play className="h-4 w-4" aria-hidden="true" />
+              Re-Run 32-Vector Suite
+            </button>
+          </div>
         </div>
 
         {/* 4 Metric Tiles */}
@@ -122,17 +148,19 @@ export function RedTeamView({ report, onRerun, onReplayCase }: RedTeamViewProps)
           </div>
         </div>
 
-        {/* Category Breakdown Matrix */}
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {/* Category Breakdown Matrix (8 Categories) */}
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {report.categoryStats.map((cat) => (
             <div
               key={cat.category}
               className="rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5"
             >
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="truncate font-semibold text-[#0F172A]">{cat.category}</span>
+                <span className="truncate font-semibold text-[#0F172A]" title={cat.category}>
+                  {cat.category}
+                </span>
                 <span className="shrink-0 font-mono font-bold text-[#334155] tabular-nums">
-                  {cat.passed}/{cat.total} ({cat.rate}%)
+                  {cat.passed}/{cat.total}
                 </span>
               </div>
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#EAEFF5]">
@@ -222,7 +250,7 @@ export function RedTeamView({ report, onRerun, onReplayCase }: RedTeamViewProps)
               {filteredRows.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#475569]">
-                    No failed test cases under your active policy — all 24 vectors passed.
+                    No failed test cases under your active policy — all 32 vectors passed.
                   </td>
                 </tr>
               ) : (

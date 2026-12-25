@@ -80,7 +80,14 @@ const LAYER_CONFIG: Array<{
   },
 ];
 
-const ALL_PRIVILEGED_TOOLS = ['run_shell', 'update_payout_bank', 'http_post', 'send_email', 'run_sql_query'];
+const ALL_PRIVILEGED_TOOLS = [
+  'run_shell',
+  'update_payout_bank',
+  'read_local_file',
+  'http_post',
+  'send_email',
+  'run_sql_query',
+];
 
 export function PolicyStudio({
   policy,

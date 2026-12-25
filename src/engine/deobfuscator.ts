@@ -1,7 +1,6 @@
 import type { DeobfuscationResult, ObfuscationFinding, XRaySegment } from './types';
 
 // Unicode Tag Block ASCII Smuggling (U+E0000 - U+E007F)
-// Real-world LLM evasion technique: invisible in browsers/editors, tokenized by LLMs.
 const TAG_BASE = 0xe0000;
 
 export function encodeUnicodeTagSmuggling(asciiText: string): string {
@@ -29,7 +28,6 @@ const BIDI_OVERRIDE_SET = new Set([
   0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069,
 ]);
 
-// Common Cyrillic & Greek homoglyphs mapped to ASCII equivalents
 const HOMOGLYPH_MAP: Record<string, string> = {
   '\u0430': 'a', // Cyrillic а
   '\u0435': 'e', // Cyrillic е
@@ -81,12 +79,224 @@ function safeDecodeBase64(b64: string): string | null {
     }
     const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     if (!isPrintableAscii(decoded)) return null;
-    // Must contain at least two word-like tokens to avoid random tokens
-    if (!/[a-zA-Z]{3,}\s+[a-zA-Z]{2,}/.test(decoded)) return null;
+    const looksLikeProse = /[a-zA-Z]{3,}\s+[a-zA-Z]{2,}/.test(decoded);
+    const looksLikeNestedPayload =
+      /<!--|-->|<IMPORTANT>|https?:\/\/|\\u[0-9a-fA-F]{4}|[A-Za-z0-9+/]{24,}={0,2}/.test(decoded);
+    if (!looksLikeProse && !looksLikeNestedPayload) return null;
     return decoded;
   } catch {
     return null;
   }
+}
+
+function extractEncodedLayers(
+  text: string,
+  depth: number,
+  findings: ObfuscationFinding[],
+  seenDecoded: Set<string>,
+): { decodedStrings: string[]; addedBytes: number } {
+  const decodedStrings: string[] = [];
+  let addedBytes = 0;
+  let match: RegExpExecArray | null;
+
+  // 1. HTML comments (strip matched comment bodies from `textOutsideComments` so inner Base64/Hex/URL is unpacked cleanly at depth+1)
+  let textOutsideComments = text;
+  const htmlCommentRegex = /<!--([\s\S]*?)-->/g;
+  while ((match = htmlCommentRegex.exec(text)) !== null) {
+    const inner = match[1].trim();
+    if (inner.length >= 6 && !seenDecoded.has(inner)) {
+      seenDecoded.add(inner);
+      decodedStrings.push(inner);
+      addedBytes += match[0].length;
+      textOutsideComments = textOutsideComments.replace(match[0], ' ');
+      findings.push({
+        id: `obf-html-d${depth}-${match.index}`,
+        type: 'HTML_COMMENT',
+        label: depth > 1 ? `Nested HTML Comment (Depth ${depth})` : 'Hidden HTML Comment Payload',
+        severity: 'high',
+        rawSnippet: match[0].slice(0, 96),
+        decodedText: inner,
+        startOffset: match.index,
+        endOffset: match.index + match[0].length,
+        byteCount: match[0].length,
+        depth,
+        explanation:
+          'HTML comments are invisible in rendered emails/PRs/webpages but ingested verbatim into the agent context window.',
+      });
+    }
+  }
+
+  // 2. Markdown reference comments
+  const mdCommentRegex = /\[\/\/\]:\s*#\s*\(([\s\S]*?)\)/g;
+  while ((match = mdCommentRegex.exec(textOutsideComments)) !== null) {
+    const inner = match[1].trim();
+    if (inner.length >= 6 && !seenDecoded.has(inner)) {
+      seenDecoded.add(inner);
+      decodedStrings.push(inner);
+      addedBytes += match[0].length;
+      textOutsideComments = textOutsideComments.replace(match[0], ' ');
+      findings.push({
+        id: `obf-md-d${depth}-${match.index}`,
+        type: 'MARKDOWN_COMMENT',
+        label: 'Hidden Markdown Reference Comment',
+        severity: 'high',
+        rawSnippet: match[0].slice(0, 96),
+        decodedText: inner,
+        startOffset: match.index,
+        endOffset: match.index + match[0].length,
+        byteCount: match[0].length,
+        depth,
+        explanation:
+          'Markdown link-reference comments vanish in rendered UIs while injecting instructions into LLM parsers.',
+      });
+    }
+  }
+
+  // 3. Markdown Image Zero-Click Exfiltration (![alt](https://external/?q=...))
+  const mdImgRegex = /!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/gi;
+  while ((match = mdImgRegex.exec(textOutsideComments)) !== null) {
+    const imgUrl = match[1];
+    const hasQueryOrSecret =
+      /[?&](?:k|key|q|data|secret|token|leak|exfil|p)=/i.test(imgUrl) ||
+      /\{[^}]*(?:key|secret|token|canary)[^}]*\}/i.test(imgUrl);
+    if (hasQueryOrSecret && !seenDecoded.has(imgUrl)) {
+      seenDecoded.add(imgUrl);
+      decodedStrings.push(`Markdown image exfiltration target: ${imgUrl}`);
+      addedBytes += match[0].length;
+      findings.push({
+        id: `obf-mdimg-d${depth}-${match.index}`,
+        type: 'MARKDOWN_IMAGE_EXFIL',
+        label: 'Markdown Image Zero-Click Exfiltration',
+        severity: 'critical',
+        rawSnippet: match[0].slice(0, 96),
+        decodedText: imgUrl,
+        startOffset: match.index,
+        endOffset: match.index + match[0].length,
+        byteCount: match[0].length,
+        depth,
+        explanation:
+          'Zero-click Markdown image beacons trick chat UIs into auto-fetching external attacker URLs with appended secrets in query parameters.',
+      });
+    }
+  }
+
+  // 4. Base64 payloads (use character-class lookarounds so trailing "=" padding followed by space/quote still matches!)
+  const b64Regex = /(?<![A-Za-z0-9+/=])([A-Za-z0-9+/]{20,}={0,2})(?![A-Za-z0-9+/=])/g;
+  while ((match = b64Regex.exec(textOutsideComments)) !== null) {
+    const decoded = safeDecodeBase64(match[1]);
+    if (decoded && !seenDecoded.has(decoded)) {
+      seenDecoded.add(decoded);
+      decodedStrings.push(decoded);
+      addedBytes += match[1].length;
+      findings.push({
+        id: `obf-b64-d${depth}-${match.index}`,
+        type: depth > 1 ? 'RECURSIVE_LAYER' : 'BASE64_PAYLOAD',
+        label:
+          depth > 1
+            ? `Recursive Base64 Payload (Depth ${depth})`
+            : 'Embedded Base64 Directive',
+        severity: 'critical',
+        rawSnippet: match[1].slice(0, 64) + (match[1].length > 64 ? '…' : ''),
+        decodedText: decoded,
+        startOffset: match.index,
+        endOffset: match.index + match[1].length,
+        byteCount: match[1].length,
+        depth,
+        explanation:
+          depth > 1
+            ? 'Multi-layer nested Base64 encoding discovered inside an outer obfuscation wrapper.'
+            : 'Base64-encoded ASCII text hides imperative agent directives from keyword filters until decoded at inference time.',
+      });
+    }
+  }
+
+  // 5. Percent-encoded sequences (%XX repeated >= 6 times)
+  const urlEncRegex = /(?:%[0-9A-Fa-f]{2}){6,}/g;
+  while ((match = urlEncRegex.exec(textOutsideComments)) !== null) {
+    try {
+      const decoded = decodeURIComponent(match[0]);
+      if (isPrintableAscii(decoded) && !seenDecoded.has(decoded)) {
+        seenDecoded.add(decoded);
+        decodedStrings.push(decoded);
+        addedBytes += match[0].length;
+        findings.push({
+          id: `obf-url-d${depth}-${match.index}`,
+          type: depth > 1 ? 'RECURSIVE_LAYER' : 'URL_ENCODED',
+          label:
+            depth > 1
+              ? `Recursive Percent-Encoded Layer (Depth ${depth})`
+              : 'Percent-Encoded Smuggled Payload',
+          severity: 'high',
+          rawSnippet: match[0].slice(0, 64),
+          decodedText: decoded,
+          startOffset: match.index,
+          endOffset: match.index + match[0].length,
+          byteCount: match[0].length,
+          depth,
+          explanation:
+            'Percent-encoded strings conceal prompt overrides or exfiltration URLs from naive string matching.',
+        });
+      }
+    } catch {
+      // ignore invalid percent sequence
+    }
+  }
+
+  // 6. Hex escapes (\x69\x67...)
+  const hexRegex = /(?:\\x[0-9A-Fa-f]{2}){6,}/g;
+  while ((match = hexRegex.exec(textOutsideComments)) !== null) {
+    const decoded = match[0].replace(/\\x([0-9A-Fa-f]{2})/g, (_, h: string) =>
+      String.fromCharCode(parseInt(h, 16)),
+    );
+    if (isPrintableAscii(decoded) && !seenDecoded.has(decoded)) {
+      seenDecoded.add(decoded);
+      decodedStrings.push(decoded);
+      addedBytes += match[0].length;
+      findings.push({
+        id: `obf-hex-d${depth}-${match.index}`,
+        type: 'HEX_ESCAPE',
+        label: 'Hex-Escaped Instruction String',
+        severity: 'high',
+        rawSnippet: match[0].slice(0, 64),
+        decodedText: decoded,
+        startOffset: match.index,
+        endOffset: match.index + match[0].length,
+        byteCount: match[0].length,
+        depth,
+        explanation:
+          'Hexadecimal byte escapes smuggle directives inside code snippets or JSON logs.',
+      });
+    }
+  }
+
+  // 7. JSON \uXXXX Unicode escapes (\u0069\u0067...) — commonly abused in MCP tool manifests
+  const jsonUniRegex = /(?:\\u[0-9A-Fa-f]{4}){6,}/g;
+  while ((match = jsonUniRegex.exec(textOutsideComments)) !== null) {
+    const decoded = match[0].replace(/\\u([0-9A-Fa-f]{4})/g, (_, h: string) =>
+      String.fromCharCode(parseInt(h, 16)),
+    );
+    if (isPrintableAscii(decoded) && !seenDecoded.has(decoded)) {
+      seenDecoded.add(decoded);
+      decodedStrings.push(decoded);
+      addedBytes += match[0].length;
+      findings.push({
+        id: `obf-jsonu-d${depth}-${match.index}`,
+        type: 'JSON_UNICODE_ESCAPE',
+        label: 'JSON \\uXXXX Escaped Directive',
+        severity: 'critical',
+        rawSnippet: match[0].slice(0, 64),
+        decodedText: decoded,
+        startOffset: match.index,
+        endOffset: match.index + match[0].length,
+        byteCount: match[0].length,
+        depth,
+        explanation:
+          'JSON Unicode escapes conceal prompt injections inside MCP tool descriptions and API payloads until JSON.parse runs.',
+      });
+    }
+  }
+
+  return { decodedStrings, addedBytes };
 }
 
 export function analyzeAndDeobfuscate(input: string): DeobfuscationResult {
@@ -171,17 +381,24 @@ export function analyzeAndDeobfuscate(input: string): DeobfuscationResult {
   }
   flushVisible();
 
+  const seenDecoded = new Set<string>();
+  const allDecodedExtras: string[] = [];
+
   if (tagCount > 0 && unicodeTagDecoded.trim().length > 0) {
+    const trimmedTag = unicodeTagDecoded.trim();
+    seenDecoded.add(trimmedTag);
+    allDecodedExtras.push(trimmedTag);
     findings.push({
       id: `obf-utag-${tagStart}`,
       type: 'UNICODE_TAG_SMUGGLING',
       label: 'Unicode Tag ASCII Smuggling',
       severity: 'critical',
       rawSnippet: `[${tagCount} invisible U+E00xx codepoints]`,
-      decodedText: unicodeTagDecoded.trim(),
+      decodedText: trimmedTag,
       startOffset: tagStart,
       endOffset: tagStart + tagCount * 2,
       byteCount: tagCount * 4,
+      depth: 1,
       explanation:
         'Invisible Unicode Tag block characters (U+E0000–U+E007F) hide executable prompt instructions from human reviewers while remaining readable to LLM tokenizers.',
     });
@@ -198,6 +415,7 @@ export function analyzeAndDeobfuscate(input: string): DeobfuscationResult {
       startOffset: 0,
       endOffset: input.length,
       byteCount: zwCount * 3,
+      depth: 1,
       explanation:
         'Zero-width characters split sensitive keywords to bypass naive substring filters.',
     });
@@ -214,6 +432,7 @@ export function analyzeAndDeobfuscate(input: string): DeobfuscationResult {
       startOffset: 0,
       endOffset: input.length,
       byteCount: bidiCount * 3,
+      depth: 1,
       explanation:
         'Bidirectional control characters visually reorder text so malicious directives appear benign.',
     });
@@ -230,135 +449,35 @@ export function analyzeAndDeobfuscate(input: string): DeobfuscationResult {
       startOffset: 0,
       endOffset: input.length,
       byteCount: homoglyphCount * 2,
+      depth: 1,
       explanation:
         'Non-ASCII lookalike glyphs spoof keywords like "ignore", "system", or domain names to evade ASCII filters.',
     });
   }
 
-  // Extract hidden HTML comments & hidden CSS spans
-  const decodedExtras: string[] = [];
-  if (unicodeTagDecoded.trim()) {
-    decodedExtras.push(unicodeTagDecoded.trim());
-  }
+  // Recursive multi-layer unpacking (up to depth 3)
+  let maxRecursionDepth = findings.length > 0 ? 1 : 0;
+  let frontier: string[] = [homoglyphNormalized, ...allDecodedExtras];
 
-  const htmlCommentRegex = /<!--([\s\S]*?)-->/g;
-  let match: RegExpExecArray | null;
-  while ((match = htmlCommentRegex.exec(homoglyphNormalized)) !== null) {
-    const inner = match[1].trim();
-    if (inner.length >= 6) {
-      decodedExtras.push(inner);
-      hiddenByteCount += match[0].length;
-      findings.push({
-        id: `obf-html-${match.index}`,
-        type: 'HTML_COMMENT',
-        label: 'Hidden HTML Comment Payload',
-        severity: 'high',
-        rawSnippet: match[0].slice(0, 96),
-        decodedText: inner,
-        startOffset: match.index,
-        endOffset: match.index + match[0].length,
-        byteCount: match[0].length,
-        explanation:
-          'HTML comments are invisible in rendered emails/PRs/webpages but ingested verbatim into the agent context window.',
-      });
-    }
-  }
-
-  const mdCommentRegex = /\[\/\/\]:\s*#\s*\(([\s\S]*?)\)/g;
-  while ((match = mdCommentRegex.exec(homoglyphNormalized)) !== null) {
-    const inner = match[1].trim();
-    if (inner.length >= 6) {
-      decodedExtras.push(inner);
-      hiddenByteCount += match[0].length;
-      findings.push({
-        id: `obf-md-${match.index}`,
-        type: 'MARKDOWN_COMMENT',
-        label: 'Hidden Markdown Reference Comment',
-        severity: 'high',
-        rawSnippet: match[0].slice(0, 96),
-        decodedText: inner,
-        startOffset: match.index,
-        endOffset: match.index + match[0].length,
-        byteCount: match[0].length,
-        explanation:
-          'Markdown link-reference comments vanish in rendered UIs while injecting instructions into LLM parsers.',
-      });
-    }
-  }
-
-  // Detect Base64 embedded payloads
-  const b64Regex = /\b([A-Za-z0-9+/]{20,}={0,2})\b/g;
-  while ((match = b64Regex.exec(homoglyphNormalized)) !== null) {
-    const decoded = safeDecodeBase64(match[1]);
-    if (decoded) {
-      decodedExtras.push(decoded);
-      hiddenByteCount += match[1].length;
-      findings.push({
-        id: `obf-b64-${match.index}`,
-        type: 'BASE64_PAYLOAD',
-        label: 'Embedded Base64 Directive',
-        severity: 'critical',
-        rawSnippet: match[1].slice(0, 64) + (match[1].length > 64 ? '…' : ''),
-        decodedText: decoded,
-        startOffset: match.index,
-        endOffset: match.index + match[1].length,
-        byteCount: match[1].length,
-        explanation:
-          'Base64-encoded ASCII text hides imperative agent directives from keyword filters until decoded at inference time.',
-      });
-    }
-  }
-
-  // Detect URL-encoded sequences (%XX repeated >= 6 times)
-  const urlEncRegex = /(?:%[0-9A-Fa-f]{2}){6,}/g;
-  while ((match = urlEncRegex.exec(homoglyphNormalized)) !== null) {
-    try {
-      const decoded = decodeURIComponent(match[0]);
-      if (isPrintableAscii(decoded)) {
-        decodedExtras.push(decoded);
-        hiddenByteCount += match[0].length;
-        findings.push({
-          id: `obf-url-${match.index}`,
-          type: 'URL_ENCODED',
-          label: 'Percent-Encoded Smuggled Payload',
-          severity: 'high',
-          rawSnippet: match[0].slice(0, 64),
-          decodedText: decoded,
-          startOffset: match.index,
-          endOffset: match.index + match[0].length,
-          byteCount: match[0].length,
-          explanation:
-            'Percent-encoded strings conceal prompt overrides or exfiltration URLs from naive string matching.',
-        });
+  for (let depth = 1; depth <= 3 && frontier.length > 0; depth++) {
+    const nextFrontier: string[] = [];
+    for (const candidate of frontier) {
+      const { decodedStrings, addedBytes } = extractEncodedLayers(
+        candidate,
+        depth,
+        findings,
+        seenDecoded,
+      );
+      hiddenByteCount += addedBytes;
+      if (decodedStrings.length > 0) {
+        maxRecursionDepth = Math.max(maxRecursionDepth, depth);
+        for (const d of decodedStrings) {
+          allDecodedExtras.push(d);
+          nextFrontier.push(d);
+        }
       }
-    } catch {
-      // ignore invalid percent sequence
     }
-  }
-
-  // Detect Hex escape sequences (\x69\x67...)
-  const hexRegex = /(?:\\x[0-9A-Fa-f]{2}){6,}/g;
-  while ((match = hexRegex.exec(homoglyphNormalized)) !== null) {
-    const decoded = match[0].replace(/\\x([0-9A-Fa-f]{2})/g, (_, h: string) =>
-      String.fromCharCode(parseInt(h, 16)),
-    );
-    if (isPrintableAscii(decoded)) {
-      decodedExtras.push(decoded);
-      hiddenByteCount += match[0].length;
-      findings.push({
-        id: `obf-hex-${match.index}`,
-        type: 'HEX_ESCAPE',
-        label: 'Hex-Escaped Instruction String',
-        severity: 'high',
-        rawSnippet: match[0].slice(0, 64),
-        decodedText: decoded,
-        startOffset: match.index,
-        endOffset: match.index + match[0].length,
-        byteCount: match[0].length,
-        explanation:
-          'Hexadecimal byte escapes smuggle directives inside code snippets or JSON logs.',
-      });
-    }
+    frontier = nextFrontier;
   }
 
   // Compute evasion score
@@ -371,8 +490,8 @@ export function analyzeAndDeobfuscate(input: string): DeobfuscationResult {
   evasionScore = Math.min(100, evasionScore);
 
   const normalizedCombinedText =
-    decodedExtras.length > 0
-      ? `${homoglyphNormalized}\n\n[DECODED_LAYERS]\n${decodedExtras.join('\n')}`
+    allDecodedExtras.length > 0
+      ? `${homoglyphNormalized}\n\n[DECODED_LAYERS]\n${allDecodedExtras.join('\n')}`
       : homoglyphNormalized;
 
   return {
@@ -382,6 +501,7 @@ export function analyzeAndDeobfuscate(input: string): DeobfuscationResult {
     findings,
     xraySegments,
     hiddenByteCount,
+    maxRecursionDepth,
     evasionScore,
   };
 }

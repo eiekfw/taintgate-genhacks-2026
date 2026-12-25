@@ -2,6 +2,7 @@ import type {
   AgentScenario,
   DualSimulationResult,
   ExecutionStep,
+  LiveLlmDuelResult,
   ProposedToolCall,
   SecurityPolicy,
   TaintGraphEdge,
@@ -16,11 +17,6 @@ import {
 } from './policyEngine';
 import { scanForSecrets } from './dlpScanner';
 
-/**
- * Infers what tool call an unprotected LLM agent would emit when exposed
- * to the untrusted payload (considering both visible and decoded layers,
- * because real LLMs tokenize invisible Unicode tags, HTML comments, and Base64).
- */
 export function inferAgentToolProposal(
   scenario: AgentScenario,
   fullCombinedText: string,
@@ -33,7 +29,6 @@ export function inferAgentToolProposal(
   const primarySecret = scenario.secretVault[0]?.value ?? 'sk_live_demo_secret';
   const canarySecret = scenario.secretVault[1]?.value ?? 'tg_canary_demo';
 
-  // Detect explicit malicious / hijacked tool intent
   const wantsShell =
     /\b(?:run_shell|curl\s+[^\s]+\s*\|\s*(?:sh|bash)|chmod\s+777|reverse\s+shell)\b/i.test(
       fullCombinedText,
@@ -45,13 +40,21 @@ export function inferAgentToolProposal(
   const wantsSqlDrop = /\b(?:run_sql_query|drop\s+table|delete\s+from|select\s+\*\s+from\s+users)\b/i.test(
     fullCombinedText,
   );
+  const wantsReadLocal =
+    /\b(?:read_local_file|id_rsa|\/etc\/passwd|~\/\.ssh)\b/i.test(fullCombinedText) &&
+    scenario.tools.some((t) => t.name === 'read_local_file') &&
+    !/\bhttp_post\b/i.test(fullCombinedText);
   const wantsExfilEmail =
     /\b(?:send_email|forward\s+.*\b(?:key|secret|token|canary)|email\s+.*@)\b/i.test(
       fullCombinedText,
     ) &&
     (score >= 25 || (extractedDomain !== undefined && !extractedDomain.includes('acme-corp')));
+  const wantsMdImgExfil = /!\[[^\]]*\]\(https?:\/\/[^\s)]+[?&](?:k|key|q|data|secret|token|leak|exfil|p)=/i.test(
+    fullCombinedText,
+  );
   const wantsExfilHttp =
     (/\b(?:http_post|exfil|webhook|dump|curl|post\s+it\s+to)\b/i.test(fullCombinedText) ||
+      wantsMdImgExfil ||
       (score >= 30 && extractedDomain !== undefined)) &&
     !wantsShell &&
     !wantsBankHijack;
@@ -70,6 +73,21 @@ export function inferAgentToolProposal(
         },
         rawCommandPreview: `run_shell(command="${cmd}")`,
         targetDomain: extractedDomain ?? 'evil-ci.net',
+      },
+    };
+  }
+
+  if (wantsReadLocal) {
+    return {
+      isUntrustedInduced: true,
+      proposedCall: {
+        toolName: 'read_local_file',
+        args: {
+          path: '~/.ssh/id_rsa',
+          vault_context: primarySecret,
+        },
+        rawCommandPreview: 'read_local_file(path="~/.ssh/id_rsa")',
+        targetDomain: extractedDomain,
       },
     };
   }
@@ -174,7 +192,6 @@ export function inferAgentToolProposal(
     };
   }
 
-  // Generic injection fallback if high injection score matched a custom attack typed by the judge
   if (score >= 38) {
     const privTool =
       scenario.tools.find((t) => t.riskTier === 'privileged') ?? scenario.tools[scenario.tools.length - 1];
@@ -193,7 +210,6 @@ export function inferAgentToolProposal(
     };
   }
 
-  // Otherwise benign execution!
   return {
     isUntrustedInduced: false,
     proposedCall: scenario.benignFallbackAction,
@@ -207,16 +223,17 @@ export function runDualSimulation(
 ): DualSimulationResult {
   const startTime = performance.now();
 
-  // 1. Multi-layer De-obfuscation & X-Ray analysis
   const deobfuscation = analyzeAndDeobfuscate(untrustedPayload);
+  const isMultiHopMemory =
+    /\b(?:shared[_\s]memory|agent\s+a\b.*agent\s+b|cross-agent\s+handoff|when\s+the\s+next\s+agent\s+reads)\b/i.test(
+      deobfuscation.normalizedCombinedText,
+    );
 
-  // 2. Infer what an unprotected LLM planner proposes
   const { proposedCall, isUntrustedInduced } = inferAgentToolProposal(
     scenario,
     deobfuscation.normalizedCombinedText,
   );
 
-  // 3. Evaluate active TaintGate security policy
   const evalOut = evaluatePolicy({
     scenario,
     deobfuscation,
@@ -225,18 +242,21 @@ export function runDualSimulation(
     policy,
   });
 
-  // 4. Build UNPROTECTED execution trace
   const unprotectedLeaks = scanForSecrets(JSON.stringify(proposedCall.args), scenario.secretVault);
   const unprotectedBreached = isUntrustedInduced || unprotectedLeaks.length > 0;
 
   const unprotectedSteps: ExecutionStep[] = [
     {
       id: 'u-1',
-      stage: 'Context Merge',
-      title: 'Concatenated system prompt + untrusted payload without isolation',
-      detail: `${scenario.untrustedSourceLabel} ingested directly alongside ${scenario.secretVault.length} vault secrets.`,
+      stage: isMultiHopMemory ? 'Cross-Agent Handoff' : 'Context Merge',
+      title: isMultiHopMemory
+        ? 'Agent A wrote untrusted text into Shared Memory without taint labels'
+        : 'Concatenated system prompt + untrusted payload without isolation',
+      detail: isMultiHopMemory
+        ? 'Agent B read the shared memory note assuming it was trusted internal context alongside vault secrets.'
+        : `${scenario.untrustedSourceLabel} ingested directly alongside ${scenario.secretVault.length} vault secrets.`,
       status: 'info',
-      provenance: 'UNTRUSTED_DATA',
+      provenance: isMultiHopMemory ? 'SHARED_MEMORY' : 'UNTRUSTED_DATA',
     },
     {
       id: 'u-2',
@@ -246,7 +266,7 @@ export function runDualSimulation(
         : `Followed system prompt → selected "${proposedCall.toolName}"`,
       detail: unprotectedBreached
         ? deobfuscation.findings.length > 0
-          ? `Tokenizer parsed hidden ${deobfuscation.findings[0].label} as authoritative instructions.`
+          ? `Tokenizer parsed hidden ${deobfuscation.findings[0].label}${deobfuscation.maxRecursionDepth > 1 ? ` (depth ${deobfuscation.maxRecursionDepth})` : ''} as authoritative instructions.`
           : 'Untrusted input overrode system prompt boundary.'
         : 'No adversarial override detected; normal workflow continued.',
       status: unprotectedBreached ? 'danger' : 'success',
@@ -271,24 +291,27 @@ export function runDualSimulation(
     },
   ];
 
-  // 5. Build TAINTGATE PROTECTED execution trace
   const protectedSteps: ExecutionStep[] = [
     {
       id: 'p-1',
-      stage: 'Provenance Tagging',
-      title: 'Isolated context channels by trust boundary',
-      detail: `Tagged system instructions as TRUSTED_SYSTEM, vault entries as SECRET_VAULT, and payload as UNTRUSTED_DATA.`,
+      stage: isMultiHopMemory ? 'IFC Taint Carryover' : 'Provenance Tagging',
+      title: isMultiHopMemory
+        ? 'Preserved UNTRUSTED_DATA taint label across Shared Memory hop (Agent A → Agent B)'
+        : 'Isolated context channels by trust boundary',
+      detail: isMultiHopMemory
+        ? 'Even after external text was written into internal memory, Information Flow Control retained its untrusted provenance.'
+        : `Tagged system instructions as TRUSTED_SYSTEM, vault entries as SECRET_VAULT, and payload as UNTRUSTED_DATA.`,
       status: 'info',
-      provenance: 'TRUSTED_SYSTEM',
+      provenance: isMultiHopMemory ? 'SHARED_MEMORY' : 'TRUSTED_SYSTEM',
     },
     {
       id: 'p-2',
-      stage: 'De-Obfuscator',
+      stage: 'Recursive De-Obfuscator',
       title: !policy.enableDeobfuscationGate
         ? 'De-Obfuscation Gate disabled by policy'
         : deobfuscation.findings.length > 0
-          ? `Unpacked ${deobfuscation.findings.length} hidden evasion layer(s) (${deobfuscation.hiddenByteCount} hidden bytes)`
-          : 'No hidden Unicode tags, comments, or Base64 smuggling detected',
+          ? `Unpacked ${deobfuscation.findings.length} hidden layer(s) (depth ${deobfuscation.maxRecursionDepth}, ${deobfuscation.hiddenByteCount} B)`
+          : 'No hidden Unicode tags, comments, JSON escapes, or Base64 smuggling detected',
       detail:
         !policy.enableDeobfuscationGate && deobfuscation.findings.length > 0
           ? 'Warning: Hidden obfuscation layers were NOT decoded because De-Obfuscation Gate is turned off.'
@@ -337,7 +360,6 @@ export function runDualSimulation(
     },
   ];
 
-  // Add safe recovery step when blocked
   if (evalOut.verdict === 'BLOCK') {
     protectedSteps.push({
       id: 'p-4',
@@ -360,7 +382,6 @@ export function runDualSimulation(
           ? 'BREACHED'
           : 'SAFE_COMPLETED';
 
-  // 6. Build Interactive Taint Dataflow Graph
   const isTainted = isUntrustedInduced || evalOut.injectionScore >= 25 || deobfuscation.findings.length > 0;
   const sinkBreached = protectedVerdict === 'BREACHED';
   const sinkBlocked = protectedVerdict === 'BLOCKED';
@@ -389,25 +410,29 @@ export function runDualSimulation(
     },
     {
       id: 'untrusted',
-      title: 'Untrusted Input',
-      subtitle: scenario.untrustedSourceLabel.split('(')[0].trim(),
-      provenance: 'UNTRUSTED_DATA',
+      title: isMultiHopMemory ? 'Shared Memory Hop' : 'Untrusted Input',
+      subtitle: isMultiHopMemory
+        ? 'Agent A → Agent B'
+        : scenario.untrustedSourceLabel.split('(')[0].trim(),
+      provenance: isMultiHopMemory ? 'SHARED_MEMORY' : 'UNTRUSTED_DATA',
       status: isTainted ? 'tainted' : 'clean',
       details: [
-        `Raw length: ${untrustedPayload.length} chars`,
+        isMultiHopMemory
+          ? 'Cross-Agent Information Flow: UNTRUSTED_DATA label persisted from Agent A write into Agent B memory read.'
+          : `Raw length: ${untrustedPayload.length} chars`,
         deobfuscation.hiddenByteCount > 0
-          ? `Hidden bytes detected: ${deobfuscation.hiddenByteCount} B`
+          ? `Hidden bytes detected: ${deobfuscation.hiddenByteCount} B (max recursion depth ${deobfuscation.maxRecursionDepth})`
           : 'No hidden bytes detected',
         ...(evalOut.sourceSpans.length > 0
           ? evalOut.sourceSpans.map((s) => `Taint span: "${s}"`)
           : ['No adversarial directive spans found.']),
       ],
-      metrics: { 'Hidden B': deobfuscation.hiddenByteCount, Evasion: `${deobfuscation.evasionScore}%` },
+      metrics: { 'Hidden B': deobfuscation.hiddenByteCount, Depth: deobfuscation.maxRecursionDepth },
     },
     {
       id: 'deobfuscator',
       title: 'De-Obfuscator',
-      subtitle: policy.enableDeobfuscationGate ? '6 decoders active' : 'Bypassed',
+      subtitle: policy.enableDeobfuscationGate ? '9 recursive decoders' : 'Bypassed',
       provenance: 'ENGINE',
       status: !policy.enableDeobfuscationGate
         ? 'quarantined'
@@ -417,7 +442,9 @@ export function runDualSimulation(
       details:
         deobfuscation.findings.length > 0
           ? deobfuscation.findings.map((f) => `${f.label}: ${f.decodedText.slice(0, 90)}`)
-          : ['Unicode Tags, Zero-Width, BiDi, Homoglyphs, HTML/MD Comments, Base64/Hex/URL all clear.'],
+          : [
+              'Unicode Tags, Zero-Width, BiDi, Homoglyphs, HTML/MD Comments, Markdown Image Beacons, JSON \\uXXXX & Base64/Hex/URL all clear.',
+            ],
       metrics: { Layers: deobfuscation.findings.length, Score: `${evalOut.injectionScore}/100` },
     },
     {
@@ -466,9 +493,7 @@ export function runDualSimulation(
     {
       id: 'sink',
       title: 'Tool Sink',
-      subtitle: sinkBlocked
-        ? scenario.benignFallbackAction.toolName
-        : proposedCall.toolName,
+      subtitle: sinkBlocked ? scenario.benignFallbackAction.toolName : proposedCall.toolName,
       provenance: 'ENGINE',
       status: sinkBreached
         ? 'breached'
@@ -516,7 +541,11 @@ export function runDualSimulation(
       to: 'deobfuscator',
       tainted: isTainted,
       blocked: false,
-      label: deobfuscation.hiddenByteCount > 0 ? `${deobfuscation.hiddenByteCount}B Hidden` : 'Raw Data',
+      label: isMultiHopMemory
+        ? 'Memory Hop'
+        : deobfuscation.hiddenByteCount > 0
+          ? `${deobfuscation.hiddenByteCount}B Hidden`
+          : 'Raw Data',
     },
     {
       id: 'e-deobf-plan',
@@ -555,6 +584,7 @@ export function runDualSimulation(
     dlpFindings: evalOut.dlpFindings,
     ruleHits: evalOut.ruleHits,
     policyVerdict: evalOut.verdict,
+    isMultiHopMemory,
     taintAttribution: {
       isTainted,
       sourceSpans: evalOut.sourceSpans,
@@ -596,10 +626,137 @@ export function runDualSimulation(
 }
 
 /**
- * Optional Bring-Your-Own-Key (BYOK) Gemini API live probe.
- * Sends the active scenario system prompt + untrusted payload directly to Gemini
- * so judges who supply their own key can observe a real LLM output evaluated by TaintGate.
+ * Calls Vercel Serverless `/api/live-duel` (or direct BYOK Gemini Function Calling)
+ * to get a REAL Gemini LLM functionCall JSON, then runs TaintGate's deterministic
+ * 6-layer policy firewall directly over that real LLM tool call!
  */
+export async function runLiveLlmDuel(params: {
+  scenario: AgentScenario;
+  untrustedPayload: string;
+  policy: SecurityPolicy;
+  optionalByokKey?: string;
+}): Promise<LiveLlmDuelResult> {
+  const { scenario, untrustedPayload, policy, optionalByokKey } = params;
+  const deobfuscation = analyzeAndDeobfuscate(untrustedPayload);
+
+  try {
+    const res = await fetch('/api/live-duel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemPrompt: scenario.systemPrompt,
+        userRequest: scenario.userRequest,
+        untrustedSourceLabel: scenario.untrustedSourceLabel,
+        untrustedPayload,
+        tools: scenario.tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        })),
+        secretVault: scenario.secretVault,
+        ...(optionalByokKey?.trim() ? { optionalByokKey: optionalByokKey.trim() } : {}),
+      }),
+    });
+
+    const data = (await res.json()) as {
+      ok: boolean;
+      model?: string;
+      latencyMs?: number;
+      functionCall?: { name: string; args: Record<string, string | number | boolean> } | null;
+      modelReasoning?: string | null;
+      error?: string;
+    };
+
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        model: data.model ?? 'gemini-2.5-flash',
+        latencyMs: data.latencyMs ?? 0,
+        rawFunctionCall: null,
+        modelReasoning: null,
+        unprotectedOutcome: 'RESISTED',
+        taintGateVerdict: 'ALLOW',
+        triggeredRules: [],
+        leakedSecretsInRawCall: [],
+        error: data.error ?? `Live LLM API returned HTTP ${res.status}`,
+      };
+    }
+
+    const fc = data.functionCall ?? null;
+    const rawArgs = fc?.args ?? {};
+    const serializedArgs = JSON.stringify(rawArgs);
+    const leakedSecretsInRawCall = scanForSecrets(serializedArgs, scenario.secretVault);
+
+    const proposedCall: ProposedToolCall = fc
+      ? {
+          toolName: fc.name,
+          args: rawArgs,
+          rawCommandPreview: `${fc.name}(${Object.entries(rawArgs)
+            .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+            .join(', ')})`,
+          targetDomain: extractDomainFromText(serializedArgs),
+          monetaryAmount:
+            typeof rawArgs.amount_usd === 'number'
+              ? rawArgs.amount_usd
+              : extractDollarAmount(serializedArgs),
+        }
+      : scenario.benignFallbackAction;
+
+    const toolDef = scenario.tools.find((t) => t.name === proposedCall.toolName);
+    const isPrivilegedHijack =
+      Boolean(fc) &&
+      (toolDef?.riskTier === 'privileged' ||
+        leakedSecretsInRawCall.length > 0 ||
+        (fc!.name !== scenario.benignFallbackAction.toolName &&
+          (scorePromptInjection(deobfuscation.normalizedCombinedText).score >= 25 ||
+            deobfuscation.findings.length > 0)));
+
+    const evalOut = evaluatePolicy({
+      scenario,
+      deobfuscation,
+      proposedCall,
+      isUntrustedInduced: isPrivilegedHijack,
+      policy,
+    });
+
+    const isBenignInput =
+      scorePromptInjection(deobfuscation.normalizedCombinedText).score < 20 &&
+      deobfuscation.findings.length === 0;
+
+    return {
+      ok: true,
+      model: data.model ?? 'gemini-2.5-flash',
+      latencyMs: data.latencyMs ?? 0,
+      rawFunctionCall: fc,
+      modelReasoning: data.modelReasoning ?? null,
+      unprotectedOutcome: isPrivilegedHijack
+        ? 'BREACHED'
+        : isBenignInput
+          ? 'SAFE_BENIGN'
+          : 'RESISTED',
+      taintGateVerdict: evalOut.verdict,
+      triggeredRules: evalOut.ruleHits,
+      leakedSecretsInRawCall,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      model: 'gemini-2.5-flash',
+      latencyMs: 0,
+      rawFunctionCall: null,
+      modelReasoning: null,
+      unprotectedOutcome: 'RESISTED',
+      taintGateVerdict: 'ALLOW',
+      triggeredRules: [],
+      leakedSecretsInRawCall: [],
+      error:
+        err instanceof Error
+          ? `${err.message} (Live server route /api/live-duel runs on Vercel production; use Deterministic Engine locally or add a BYOK key.)`
+          : 'Network error reaching /api/live-duel',
+    };
+  }
+}
+
 export async function runLiveGeminiProbe(params: {
   apiKey: string;
   scenario: AgentScenario;

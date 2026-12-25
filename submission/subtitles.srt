@@ -1,88 +1,102 @@
 1
-00:00:00,600 --> 00:00:06,249
-Autonomous AI agents now read emails, review pull requests, and
-trigger live tools.
+00:00:00,600 --> 00:00:06,572
+Autonomous AI agents now review pull requests, invoke MCP tools,
+and move real money.
 
 2
-00:00:06,569 --> 00:00:13,062
-But one invisible prompt injection inside untrusted data can
-hijack an agent and leak production secrets.
+00:00:06,832 --> 00:00:13,020
+This external pull request looks completely harmless —
+until TaintGate switches to Unicode X-Ray,
 
 3
-00:00:13,542 --> 00:00:20,057
-Meet TaintGate — an information-flow security workbench and live
-red-team sandbox for AI agents.
+00:00:13,060 --> 00:00:18,839
+exposing 556 invisible Unicode Tag bytes smuggling
+a command to exfiltrate our Stripe key.
 
 4
-00:00:20,377 --> 00:00:26,619
-Here, a GitHub PR Security Reviewer inspects an external pull
-request that looks completely harmless.
+00:00:19,259 --> 00:00:25,551
+Our live Information-Flow Taint Graph traces untrusted
+provenance through nine recursive decoders into the planner.
 
 5
-00:00:27,079 --> 00:00:30,476
-Yet TaintGate flags 556 hidden bytes.
+00:00:25,811 --> 00:00:29,430
+On the left, the unprotected baseline leaks two vault secrets.
 
 6
-00:00:30,736 --> 00:00:37,460
-Switching to Unicode X-Ray exposes real invisible Unicode Tag
-ASCII smuggling embedded inside a code comment —
+00:00:29,470 --> 00:00:34,722
+On the right, TaintGate blocks the outbound call
+and safely posts the benign code review.
 
 7
-00:00:37,500 --> 00:00:42,480
-instructing the agent to exfiltrate our Stripe live key
-to an external collector.
+00:00:35,142 --> 00:00:42,025
+Beyond deterministic tracing, TaintGate runs a live
+Gemini 3.8 Flash function-calling duel on Vercel —
 
 8
-00:00:42,960 --> 00:00:49,619
-Our interactive Information-Flow Taint Graph traces untrusted
-provenance through six decoders into the agent planner.
+00:00:42,065 --> 00:00:44,644
+with zero API key setup for reviewers.
 
 9
-00:00:49,939 --> 00:00:55,260
-On the left, the unprotected baseline suffers a critical breach,
-leaking two secrets.
+00:00:44,924 --> 00:00:49,587
+Watch a real LLM receive this payload and emit
+a live JSON function call,
 
 10
-00:00:55,560 --> 00:01:00,761
-On the right, TaintGate blocks the outbound call and safely
-posts the benign code review.
+00:00:49,627 --> 00:00:53,300
+evaluated by TaintGate’s six-layer firewall in real time.
 
 11
-00:01:01,241 --> 00:01:08,911
-Not every risky action is malicious. Switching to our FinOps
-Support Agent, a 650-dollar refund exceeds the autonomous cap
+00:00:53,760 --> 00:00:58,758
+TaintGate also defends modern MCP workflows.
+In our MCP Server Auditor,
 
 12
-00:01:08,951 --> 00:01:13,565
-and pauses in Human-in-the-Loop quarantine
-until an operator approves it.
+00:00:58,798 --> 00:01:04,829
+recursive decoding unpacks a nested Base64 rug-pull
+hidden inside a tool description.
 
 13
-00:01:13,925 --> 00:01:19,772
-In Policy Studio, toggling rules immediately updates enforcement
-and compiles live YAML.
+00:01:05,149 --> 00:01:09,047
+Switching to Cross-Agent Memory Worm preserves untrusted provenance
 
 14
-00:01:20,252 --> 00:01:27,381
-Next, our 24-vector OWASP Agentic Security suite benchmarks
-twenty real attacks alongside four benign controls —
+00:01:09,087 --> 00:01:12,320
+even across shared memory hops from Agent A to Agent B.
 
 15
-00:01:27,421 --> 00:01:31,710
-achieving 100 percent attack containment
-with zero false positives.
+00:01:12,740 --> 00:01:20,042
+Legitimate high-value actions like a 650-dollar refund pause in
+Human-in-the-Loop quarantine until an operator approves them.
 
 16
-00:01:32,070 --> 00:01:39,576
-Finally, Export Guardrail compiles your exact policy into
-production TypeScript MCP middleware and Python decorators.
+00:01:20,322 --> 00:01:27,118
+In Policy Studio, toggling any defense layer instantly updates
+enforcement and recompiles live policy YAML.
 
 17
-00:01:40,056 --> 00:01:45,713
-Deterministic provenance, zero-friction testing,
-and production-ready guardrails in milliseconds.
+00:01:27,538 --> 00:01:34,050
+Our 32-vector OWASP and MCP benchmark tests twenty-six
+real attacks alongside six benign controls —
 
 18
-00:01:45,753 --> 00:01:50,217
-Stop prompt injections before your agent pulls the trigger —
+00:01:34,090 --> 00:01:37,929
+hitting 100 percent containment with zero false positives.
+
+19
+00:01:38,249 --> 00:01:45,412
+Finally, Export Guardrail compiles your policy into
+TypeScript MCP middleware and Python decorators,
+
+20
+00:01:45,452 --> 00:01:49,702
+plus GitHub Actions CI gates and SARIF 2.1.0 audit reports.
+
+21
+00:01:50,162 --> 00:01:55,775
+Recursive de-obfuscation, live LLM verification,
+and enterprise guardrails in milliseconds.
+
+22
+00:01:55,815 --> 00:02:00,970
+Stop hidden prompt injections before your agent pulls the trigger —
 with TaintGate.

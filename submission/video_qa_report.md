@@ -10,7 +10,9 @@
   5. FinOps **Human-in-the-Loop (HITL) Quarantine** live operator approval + Policy Studio dynamic rule toggles
   6. **32-Vector OWASP & MCP Benchmark** (`100%`: 26/26 attacks stopped, 6/6 benign allowed) + **TypeScript / GitHub Actions CI / SARIF 2.1.0** export
 - **Voiceover Synthesis**: Microsoft Edge Neural Male Voice (`en-US-AndrewNeural`), loudness-normalized to `-16 LUFS` / `-1.5 dBTP`, 48 kHz stereo.
-- **Subtitles**: Frame-accurate `submission/subtitles.srt` burned into `submission/demo.mp4` via FFmpeg `libass`.
+- **Subtitles**: Frame-accurate `submission/subtitles.srt` converted to explicit 1920×1080 ASS (`Segoe UI 46px` Bold white on dark slate pill box, `MarginV=36`) burned directly into `submission/demo.mp4` via FFmpeg `libass`.
+- **Zero Blank Opening**: Trimmed the exact initial `5.45s` `about:blank` page-load window and visually verified frame `00:00:00.1` opens directly on the fully loaded TaintGate UI.
+- **Public YouTube Link**: `https://youtu.be/tUwS97rF230`
 
 ---
 
@@ -18,8 +20,8 @@
 
 | Specification | Target Requirement | Verified `ffprobe` Measurement | Status |
 | :--- | :--- | :--- | :-: |
-| **Container** | MP4 (`faststart`) | `mov,mp4,m4a,3gp,3g2,mj2` (`isom`, `18.64 MB`) | PASS |
-| **Duration** | GenHacks `< 180s` | `122.070s` (`02:02`, video `122.067s` / audio `122.070s`) | PASS |
+| **Container** | MP4 (`faststart`) | `mov,mp4,m4a,3gp,3g2,mj2` (`isom`, `18.70 MB`) | PASS |
+| **Duration** | GenHacks `< 180s` | `122.070s` (`02:02`, video `122.033s` / audio `122.070s`) | PASS |
 | **Resolution** | `1920 × 1080` | `1920 × 1080` (`coded_width=1920`, `coded_height=1080`) | PASS |
 | **Aspect Ratio** | `16:9` (`SAR 1:1`) | `SAR 1:1`, `DAR 16:9` | PASS |
 | **Frame Rate** | `30 FPS` | `30/1` (`30.000 FPS`, `3,662` progressive frames) | PASS |

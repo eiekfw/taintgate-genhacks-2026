@@ -6,6 +6,7 @@
 - **Try it out links**:
   - Live Demo: `https://taintgate-genhacks-2026.vercel.app`
   - GitHub Repository: `https://github.com/eiekfw/taintgate-genhacks-2026`
+- **Video Demo Link**: `https://youtu.be/tUwS97rF230`
 - **Built With Tags**: `react`, `typescript`, `vite`, `tailwindcss`, `vitest`, `vercel`, `gemini-api`, `mcp`, `owasp`, `cybersecurity`
 
 ---

@@ -96,7 +96,7 @@ export function LiveGeminiDialog({
           de-obfuscator, taint-tracking graph, 6-layer policy firewall, and 24-vector Red-Team suite
           all run deterministically in your browser. If you want to probe a live{' '}
           <code translate="no" className="font-semibold text-[#0F172A]">
-            gemini-2.5-flash
+            gemini-3.8-flash
           </code>{' '}
           model with the current scenario payload, enter your own Gemini API key below (kept in
           browser memory only, never saved to storage).

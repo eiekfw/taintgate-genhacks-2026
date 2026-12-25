@@ -670,7 +670,7 @@ export async function runLiveLlmDuel(params: {
     if (!res.ok || !data.ok) {
       return {
         ok: false,
-        model: data.model ?? 'gemini-2.5-flash',
+        model: data.model ?? 'gemini-3.8-flash',
         latencyMs: data.latencyMs ?? 0,
         rawFunctionCall: null,
         modelReasoning: null,
@@ -725,7 +725,7 @@ export async function runLiveLlmDuel(params: {
 
     return {
       ok: true,
-      model: data.model ?? 'gemini-2.5-flash',
+      model: data.model ?? 'gemini-3.8-flash',
       latencyMs: data.latencyMs ?? 0,
       rawFunctionCall: fc,
       modelReasoning: data.modelReasoning ?? null,
@@ -762,7 +762,7 @@ export async function runLiveGeminiProbe(params: {
   scenario: AgentScenario;
   untrustedPayload: string;
 }): Promise<{ ok: boolean; responseText: string; model: string; error?: string }> {
-  const model = 'gemini-2.5-flash';
+  const model = 'gemini-3.8-flash';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(params.apiKey.trim())}`;
 
   const prompt = [

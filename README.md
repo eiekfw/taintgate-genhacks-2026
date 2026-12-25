@@ -23,7 +23,7 @@ flowchart LR
 
 ## Key Capabilities
 
-1. **Real Gemini Function-Calling Duel (`/api/live-duel`)**: Calls live `gemini-2.5-flash` with real `functionDeclarations` via a Vercel Fluid Compute Serverless Function (zero API key setup required for judges), displaying the raw JSON `functionCall` emitted by Gemini side-by-side with TaintGate's real-time interception.
+1. **Real Gemini Function-Calling Duel (`/api/live-duel`)**: Calls live `gemini-3.8-flash` with real `functionDeclarations` via a Vercel Fluid Compute Serverless Function (zero API key setup required for judges), displaying the raw JSON `functionCall` emitted by Gemini side-by-side with TaintGate's real-time interception.
 2. **Recursive Multi-Layer De-Obfuscation & Byte-Level Unicode X-Ray**: Unpacks invisible Unicode Tag Block ASCII smuggling (`U+E0000–U+E007F`), zero-width obfuscation, BiDi Trojan-Source overrides, Cyrillic/Greek homoglyphs, HTML/Markdown comments, Markdown zero-click image beacons, JSON `\uXXXX` escapes, and nested Base64/Hex/URL encoding up to recursion depth 3.
 3. **5 Realistic Enterprise Scenarios (Including MCP Tool-Description Poisoning & Cross-Agent Memory Worms)**: *PR Security Reviewer*, *MCP Server Auditor* (MCP `tools/list` Rug-Pull + Agent A → Shared Memory → Agent B taint propagation), *Inbox Copilot*, *FinOps Support Agent*, and *SQL Analytics Agent*.
 4. **Drag-and-Drop Real File Scanner**: Drop any `.eml`, `.json`, `.md`, `.diff`, or `.txt` file directly onto the workbench—or download a real poisoned sample file containing invisible bytes to inspect locally and re-scan.
@@ -44,6 +44,6 @@ npm run build  # Production bundle to dist/
 ## Tech Stack & Attributions
 
 - **Frontend & Serverless**: React 19, TypeScript 5.8, Vite 6, Tailwind CSS v4, Vercel Fluid Compute Functions (`api/live-duel.ts`)
-- **Live LLM Integration**: Google Gemini API (`gemini-2.5-flash` Function Calling)
+- **Live LLM Integration**: Google Gemini API (`gemini-3.8-flash` Function Calling)
 - **Icons & Testing**: Lucide React (`lucide-react`), Vitest (`vitest`)
 - **Typography**: Plus Jakarta Sans & JetBrains Mono (Google Fonts)

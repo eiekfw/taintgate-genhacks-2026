@@ -89,7 +89,7 @@ export function DualExecutionCompare({
                   translate="no"
                   className="rounded bg-[#EFF6FF] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1D4ED8]"
                 >
-                  gemini-2.5-flash · tools/functionCall
+                  gemini-3.8-flash · tools/functionCall
                 </span>
                 {serverGeminiReady && (
                   <span className="rounded bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-semibold text-[#047857]">
